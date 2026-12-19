@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.mbn
+*.mbn.orig
+*.img
+*.o
+*.bak
+/build/
+/out/
+/tmp/

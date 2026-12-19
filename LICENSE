@@ -1,0 +1,54 @@
+MIT License
+
+Copyright (c) 2026 Mintapril
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+===============================================================================
+THIRD-PARTY & FIRMWARE BINARY NOTICE
+===============================================================================
+
+1. Scope of the MIT License
+   The MIT License above applies strictly to all original source code, Hexagon
+   assembly hook (`asm/debounce_hook.s`), Python patcher/verifier/simulator
+   (`tools/`), shell installer (`tools/install.sh`), patch manifest
+   (`manifest/qcadsp8280_0.2.44.json`), and documentation created for this
+   repository.
+
+2. No Proprietary Firmware Binaries Redistributed
+   This repository does NOT include, host, or redistribute `qcadsp8280.mbn` or
+   any other Qualcomm / Radxa firmware binary image. Users must supply their
+   own legally obtained factory copy (e.g., from the `radxa-firmware-sc8280xp`
+   Debian package on their Radxa Dragon Q8B) and generate patched images locally
+   using `tools/q8b_fanmod.py`.
+
+3. Trademarks & Attribution
+   - "Qualcomm", "Snapdragon", "Hexagon", and "SC8280XP" are trademarks of
+     Qualcomm Incorporated.
+   - "Radxa" and "Radxa Dragon Q8B" are trademarks or product names of Radxa
+     Computer Co., Ltd.
+   - This is an independent community research project and is NOT affiliated
+     with, sponsored by, or endorsed by Qualcomm Incorporated or Radxa Computer
+     Co., Ltd.
+   - Note that the Debian package `radxa-firmware-sc8280xp` (`0.2.44`) declares
+     `GPL-3+` in `/usr/share/doc/radxa-firmware-sc8280xp/copyright`, while the
+     underlying DSP binary contains third-party proprietary Hexagon firmware
+     components. Out of respect for upstream licensing boundaries, this
+     repository distributes only reproducible patch tooling, original assembly
+     source, and metadata manifests.

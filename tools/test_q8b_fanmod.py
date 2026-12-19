@@ -322,41 +322,77 @@ class TestFirmwarePatcherIntegration(unittest.TestCase):
         if stock is None:
             self.skipTest("Stock qcadsp8280.mbn (0.2.44) not available locally")
         with tempfile.TemporaryDirectory() as td:
-            out_curve = Path(td) / "curve.mbn"
-            out_deb = Path(td) / "debounce.mbn"
-            cmd_curve = [
-                sys.executable, str(Path(__file__).resolve().parent / "q8b_fanmod.py"),
-                "patch", "-i", str(stock), "-o", str(out_curve), "--no-debounce",
-            ]
-            subprocess.run(cmd_curve, check=True)
+            script = str(Path(__file__).resolve().parent / "q8b_fanmod.py")
+            out_curve = Path(td) / "curve-40k.mbn"
+            out_v2 = Path(td) / "v2-40k.mbn"
+            out_v3 = Path(td) / "v3-27k.mbn"
+            out_v3_nollvm = Path(td) / "v3-27k-nollvm.mbn"
+
+            subprocess.run(
+                [sys.executable, script, "patch", "-i", str(stock), "-o", str(out_curve), "--period-ns", "40000", "--no-debounce"],
+                check=True,
+            )
             self.assertEqual(
                 hashlib.sha256(out_curve.read_bytes()).hexdigest(),
                 "aebc424e0053c45e52694978ff1ce2c1462666b81c2996c27036f1648f6f4308",
             )
 
-            cmd_deb = [
-                sys.executable, str(Path(__file__).resolve().parent / "q8b_fanmod.py"),
-                "patch", "-i", str(stock), "-o", str(out_deb), "--assemble",
-            ]
-            subprocess.run(cmd_deb, check=True)
-            expected_deb_sha = "c4267d820a307a3c898a40aecbd752a4aa3496c855ad2b342f0a59271986db4b"
-            self.assertEqual(hashlib.sha256(out_deb.read_bytes()).hexdigest(), expected_deb_sha)
+            subprocess.run(
+                [sys.executable, script, "patch", "-i", str(stock), "-o", str(out_v2), "--period-ns", "40000", "--assemble"],
+                check=True,
+            )
+            self.assertEqual(
+                hashlib.sha256(out_v2.read_bytes()).hexdigest(),
+                "c4267d820a307a3c898a40aecbd752a4aa3496c855ad2b342f0a59271986db4b",
+            )
 
-            out_deb_nollvm = Path(td) / "debounce-nollvm.mbn"
-            cmd_deb_nollvm = [
-                sys.executable, str(Path(__file__).resolve().parent / "q8b_fanmod.py"),
-                "patch", "-i", str(stock), "-o", str(out_deb_nollvm),
-            ]
-            subprocess.run(cmd_deb_nollvm, check=True)
-            self.assertEqual(hashlib.sha256(out_deb_nollvm.read_bytes()).hexdigest(), expected_deb_sha)
-            info = mod.inspect_firmware(out_deb.read_bytes())
+            subprocess.run(
+                [sys.executable, script, "patch", "-i", str(stock), "-o", str(out_v3), "--assemble"],
+                check=True,
+            )
+            subprocess.run(
+                [sys.executable, script, "patch", "-i", str(stock), "-o", str(out_v3_nollvm)],
+                check=True,
+            )
+            v3_sha = hashlib.sha256(out_v3.read_bytes()).hexdigest()
+            self.assertEqual(hashlib.sha256(out_v3_nollvm.read_bytes()).hexdigest(), v3_sha)
+            info = mod.inspect_firmware(out_v3.read_bytes())
             self.assertEqual(info["hash_errors"], [])
-            self.assertEqual(info["quiet"]["base_duty_ns"], 40000)
-            self.assertEqual(info["performance"]["base_duty_ns"], 40000)
+            self.assertEqual(info["period_ns"], 27000)
+            self.assertEqual(info["lpg_mode"]["bits"], 9)
+            self.assertEqual(info["lpg_mode"]["max_val"], 511)
+            self.assertEqual(info["lpg_mode"]["actual_period_ns"], 26614)
+            self.assertEqual(info["quiet"]["base_duty_ns"], 27000)
+            self.assertEqual(info["quiet"]["ramp_up_ns"], 202)
+            self.assertEqual(info["quiet"]["ramp_down_ns"], 162)
+            self.assertEqual(info["performance"]["base_duty_ns"], 27000)
+            self.assertEqual(info["performance"]["ramp_up_ns"], 810)
+            self.assertEqual(info["performance"]["ramp_down_ns"], 54)
             self.assertTrue(info["debounce"]["enabled"])
             self.assertEqual(info["debounce"]["debounce_ticks"], 25)
             self.assertEqual(info["debounce"]["bypass_cpu_c"], 65.0)
             self.assertEqual(info["debounce"]["bypass_gpu_c"], 58.0)
+            subprocess.run([sys.executable, script, "verify", str(out_v3)], check=True)
+            subprocess.run([sys.executable, script, "diff", str(stock), str(out_v3)], check=True)
+
+
+class TestLpgModeSelector(unittest.TestCase):
+    def test_stock_40k_is_6bit_and_27k_is_9bit(self) -> None:
+        m40 = mod.predict_lpg_mode(40000)
+        self.assertEqual(m40["bits"], 6)
+        self.assertEqual(m40["actual_period_ns"], 39375)
+        self.assertEqual(m40["glitch_pct"], 1.562)
+
+        m27 = mod.predict_lpg_mode(27000)
+        self.assertEqual(m27["bits"], 9)
+        self.assertEqual(m27["actual_period_ns"], 26614)
+        self.assertEqual(m27["glitch_ns"], 52.0)
+        self.assertEqual(m27["glitch_pct"], 0.195)
+        self.assertGreater(m27["freq_khz"], 37.0)
+
+        m80 = mod.predict_lpg_mode(80000)
+        self.assertEqual(m80["bits"], 9)
+        self.assertEqual(m80["actual_period_ns"], 79843)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,12 @@ from pathlib import Path
 
 STOCK_0244_SHA256 = "dee099c47bbf3e2b477200d541832cc251b532b8b55517a85de7154bf80cb2b8"
 STOCK_0244_SIZE = 14668364
+STOCK_PERIOD_NS = 40000
+DEFAULT_PERIOD_NS = 27000
+
+LPG_BITS_TABLE = (6, 9)
+LPG_CLK_TABLE_HZ = (0, 1024, 32768, 19200000)
+LPG_PREDIV_TABLE = (1, 3, 5, 6)
 
 HASH_TABLE_FILE_OFF = 0x10A8
 HASH_ENTRY_SIZE = 48
@@ -254,6 +260,42 @@ def read_profile(buf: bytes | bytearray, off: int) -> dict[str, int]:
     }
 
 
+def predict_lpg_mode(period_ns: int) -> dict[str, int | float]:
+    best: dict[str, int | float] | None = None
+    best_err: int | None = None
+    nsec_per_sec = 1_000_000_000
+    for bits in LPG_BITS_TABLE:
+        max_val = (1 << bits) - 1
+        for clk_sel in range(1, len(LPG_CLK_TABLE_HZ)):
+            clk_hz = LPG_CLK_TABLE_HZ[clk_sel]
+            for prediv in LPG_PREDIV_TABLE:
+                base_num = prediv * max_val * nsec_per_sec
+                if base_num > period_ns * clk_hz:
+                    continue
+                ratio = (period_ns * clk_hz) // base_num
+                exp = min(7, ratio.bit_length() - 1)
+                actual = (base_num * (1 << exp)) // clk_hz
+                if actual > period_ns:
+                    continue
+                err = period_ns - actual
+                if best is None or best_err is None or err < best_err:
+                    best_err = err
+                    best = {
+                        "actual_period_ns": actual,
+                        "freq_khz": round(1_000_000 / actual, 2),
+                        "bits": bits,
+                        "max_val": max_val,
+                        "clk_hz": clk_hz,
+                        "prediv": prediv,
+                        "exp": exp,
+                        "glitch_ns": round(actual / (1 << bits), 1),
+                        "glitch_pct": round(100.0 / (1 << bits), 3),
+                    }
+    if best is None:
+        raise ValueError(f"No valid LPG configuration for period_ns={period_ns}")
+    return best
+
+
 def write_profile(buf: bytearray, off: int, prof: dict[str, int]) -> None:
     struct.pack_into(
         "<9I",
@@ -299,6 +341,7 @@ def inspect_firmware(buf: bytes | bytearray) -> dict:
         "ph15_memsz": hex(ph15[5]),
         "pwm_channel": cfg[0],
         "period_ns": cfg[1],
+        "lpg_mode": predict_lpg_mode(cfg[1]),
         "poll_interval_us": cfg[2],
         "fault_threshold": cfg[3],
         "default_profile": "quiet" if cfg[4] == 0 else "performance",
@@ -341,7 +384,12 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if info["hash_errors"]:
         print("FAIL:", "; ".join(info["hash_errors"]), file=sys.stderr)
         return 1
+    lpg = info["lpg_mode"]
     print(f"OK: {info['sha256']} ({info['size']} bytes, all {info['ph_count']} PH SHA-384 hashes valid)")
+    print(
+        f"PWM: period={info['period_ns']}ns (actual {lpg['actual_period_ns']}ns, "
+        f"{lpg['freq_khz']}kHz, {lpg['bits']}-bit, glitch {lpg['glitch_ns']}ns/{lpg['glitch_pct']}%)"
+    )
     if info["debounce"]["enabled"]:
         deb = info["debounce"]
         print(
@@ -379,7 +427,14 @@ def cmd_patch(args: argparse.Namespace) -> int:
 
     quiet = read_profile(buf, QUIET_OFF)
     perf = read_profile(buf, PERF_OFF)
-    period_ns = 40000
+    orig_period_ns = struct.unpack_from("<I", buf, CFG_OFF + 4)[0]
+    period_ns = args.period_ns
+    validate_range(period_ns, 3282, 1_000_000, "period_ns")
+    struct.pack_into("<I", buf, CFG_OFF + 4, period_ns)
+    if period_ns != orig_period_ns:
+        for prof in (quiet, perf):
+            prof["ramp_up_ns"] = max(1, int(round(prof["ramp_up_ns"] * period_ns / orig_period_ns)))
+            prof["ramp_down_ns"] = max(1, int(round(prof["ramp_down_ns"] * period_ns / orig_period_ns)))
 
     quiet_base = period_ns if args.quiet_base_duty_ns is None else args.quiet_base_duty_ns
     perf_base = period_ns if args.perf_base_duty_ns is None else args.perf_base_duty_ns
@@ -474,6 +529,11 @@ def cmd_patch(args: argparse.Namespace) -> int:
     info = inspect_firmware(buf)
     print(f"Wrote {out_path} ({len(buf)} bytes)")
     print(f"SHA-256: {info['sha256']}")
+    lpg = info["lpg_mode"]
+    print(
+        f"PWM: period={info['period_ns']}ns (actual {lpg['actual_period_ns']}ns, "
+        f"{lpg['freq_khz']}kHz, {lpg['bits']}-bit, glitch {lpg['glitch_ns']}ns/{lpg['glitch_pct']}%)"
+    )
     print(
         f"Profiles: default={info['default_profile']}, "
         f"quiet_min={info['quiet']['min_fan_pct']}%, perf_min={info['performance']['min_fan_pct']}%"
@@ -530,8 +590,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_pat = sub.add_parser("patch", help="Patch qcadsp8280.mbn with zero-RPM floor and debounce")
     p_pat.add_argument("-i", "--input", required=True, help="Original qcadsp8280.mbn path")
     p_pat.add_argument("-o", "--output", required=True, help="Output patched .mbn path")
-    p_pat.add_argument("--quiet-base-duty-ns", type=int, default=40000)
-    p_pat.add_argument("--perf-base-duty-ns", type=int, default=40000)
+    p_pat.add_argument("--period-ns", type=int, default=DEFAULT_PERIOD_NS, help="PWM period in ns (default: 27000 for 37.57kHz 9-bit anti-twitch; 40000 keeps stock 6-bit)")
+    p_pat.add_argument("--quiet-base-duty-ns", type=int, default=None, help="Quiet 0%% duty_ns (default: matches --period-ns)")
+    p_pat.add_argument("--perf-base-duty-ns", type=int, default=None, help="Performance 0%% duty_ns (default: matches --period-ns)")
     p_pat.add_argument("--default-profile", choices=("quiet", "performance"), default=None)
     p_pat.add_argument("--perf-cpu-start", type=float, default=None)
     p_pat.add_argument("--perf-cpu-full", type=float, default=None)

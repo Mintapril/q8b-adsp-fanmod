@@ -77,3 +77,57 @@ State machine executed every `200 ms` tick under mutex `0x60221070`:
   - **Test 3 (high-temperature bypass)**: 8-core FP/int burst hit `65.8 °C` at `0.17 s` (`70.8 °C` at `0.32 s`); `pwm1` jumped to `8` at `0.32 s` (**`0.15 s`** after crossing `65 °C`, matching one `1200 ns` stock ramp step on the very next `200 ms` poll tick), then decayed back to `0` (`loop_count: 1149`, `fault_count: 0`).
   - **Test 4 (double-pulse counter reset)**: from `pwm1=0`, two `3.0 s` 6-core pulses (`max_cpu=52.7 °C` and `54.0 °C`, total hot time `6.0 s > 5.0 s`) separated by a `1.5 s` cool gap (`33.9–34.5 °C`) stayed `pwm1=0` throughout (`max_pwm=0`), proving the counter resets to `0` on cool ticks.
   - **Test 5 (already-spinning bypass)**: an earlier two-pulse run started while `pwm1=10` ramped immediately (`10 -> 125`), decayed smoothly during the cool gap (`125 -> 121`), and accelerated immediately on the second pulse (`121 -> 213`) with zero stutter.
+
+## 5. Idle Twitching Root Cause & `period_ns = 27000` (9-Bit LPG Fix)
+
+Even with `pwm1 = 0` (`duty_ns = 40000`) and the 5 s debounce hook keeping `pwm1` pinned at `0` for 60 s, the fan periodically spun at very low RPM for ~3 s every few seconds.
+
+Live `PMC8280C` (`spmi 0-02`) register inspection via `/sys/kernel/debug/regmap/0-02/registers` revealed why:
+
+- `GPIO_08` (`0x8f40..0x8f46`): `01 01 04 00 02 02 80` (`func1` -> `LPG ch3`).
+- `LPG ch3` (`0xeb40..0xeb46`): `00 03 22 00 3f 00 80` (6-bit, `19.2 MHz`, `prediv=3, exp=2`, `pwm_value=63 = 0x3f`, enabled).
+
+Because `radxa_fanctl` leaves `LPG ch3` enabled (`0xeb46 = 0x80`) and 6-bit mode counts `64` ticks (`0..63`), the maximum value `63` leaves a **`1/64 = 1.562%` (`615.2 ns / 39.375 µs`)** LOW glitch — inverted by N-MOSFET `Q20` into `+5V` pulses on `J6 pin 3`, enough to periodically kick-start the fan controller.
+
+### Why Direct `GPIO_08` Clamping From ADSP Failed (SPMI Ownership Audit)
+
+An experimental v3 patch attempted to clamp `PMC8280C GPIO_08` (`0x8f44 = 0x80`) from ADSP inside `lpg_hw_write` (`0x6003f62c`). Because `qcom_q6v5_pas` is loaded from `initrd`, the board hung/reset early in boot and required `modprobe.blacklist=qcom_q6v5_pas` to recover.
+
+Reading the PMIC Arbiter v5 (`VERSION = 0x50020000`) hardware map (`core + 0x900` at `0x0c440000` and `cnfg + 0x700` at `0x0c40a000`) proved the exact cause:
+
+- `PMC8280C GPIO_08` (`ppid=0x28f`) has a single mapping (`apid=433`) owned exclusively by **`EE=0` (APPS/Linux)**.
+- ADSP runs as **`EE=3`**, whose `SID=2` owned peripherals are strictly: `0x204`, `0x288` (`GPIO_01`), `0x290` (`GPIO_09`), `0x2e8..0x2eb` (`LPG ch0..ch3`), and `0x2ef`.
+
+The experimental `GPIO_08` hook was completely reverted and removed.
+
+### Safe ADSP-Only Solution: `period_ns = 27000` (37.57 kHz, 9-Bit)
+
+Simulating the firmware's own LPG divider selector (`0x6003f7b0`, tables `bits=(6, 9)` at `0x6012c338`, `clk=(0, 1024, 32768, 19200000)` at `0x6012c340`, `prediv=(1, 3, 5, 6)` at `0x6012c350`):
+
+| Requested `period_ns` | Actual Period | Frequency | Resolution | Residual Pulse |
+|---|---|---|---|---|
+| `40000` (stock) | `39375 ns` | `25.40 kHz` | `6-bit (max 63)` | `615.2 ns (1.562%)` |
+| `80000` (A/B test) | `79844 ns` | `12.52 kHz` | `9-bit (max 511)` | `155.9 ns (0.195%)` |
+| **`27000` (`v1.1.0` default)** | **`26615 ns`** | **`37.57 kHz`** | **`9-bit (max 511)`** | **`52.0 ns (0.195%)`** |
+
+Static scan confirms all 10 `period_ns` reads in `radxa_fanctl` load from `0x6012c704` (file `0x642704`) with no hardcoded `40000`/`39375` literals. Scaling `ramp_up_ns`/`ramp_down_ns` by `27000/40000` (`quiet: 202/162`, `performance: 810/54`) preserves the stock slew-rate time constants. This adds only **9 changed data bytes** over the verified `v1.0.0` debounce build (`254` total bytes), with **zero new assembly hooks** and **zero cross-EE SPMI access**.
+
+## 6. `v1.1.0` Verification Results (`cde446ba...`)
+
+- **Live A/B test on hardware (`pwm_apply`)**:
+  - `3 1 80000 80000` (`12.52 kHz`, 9-bit `511`, `155.9 ns` pulse) -> user confirmed twitching stopped (`没有了`).
+  - `3 1 27000 27000` (`37.57 kHz`, 9-bit `511`, `52.0 ns` pulse, `eb41=07 eb42=00 eb44=ff eb45=01 eb46=80`) -> user confirmed zero twitching (`完全不转了`).
+  - `3 1 27000 21600` (`pwm_value=414`, ~19% speed) -> user confirmed smooth spin and no whine (`正常转，无异响`).
+  - `13500` (`pwm_value=259`, `actual_duty_ns=13490`) and `0` (`pwm_value=0`, full speed) matched linearly.
+- **Cold boot with no `modprobe` blacklist (`cde446ba...`, 254 changed bytes)**:
+  - `remoteproc0` (`adsp`) and `remoteproc1` (`cdsp`) running, audio (`SC8280XPRadxaDr`), `/dev/fastrpc-cdsp`, `/dev/video0`, `/dev/video1`, `/dev/nvme0`, and `eth0` healthy; `0` failed systemd units.
+  - Boot fan decayed cleanly to `pwm1=0` (`current_duty_ns=27000`, `target_duty_ns=27000`, `actual_period_ns=26615`, `actual_duty_ns=26615`, `pwm_value=511`, `8f44=02`, `eb41=07 eb42=00 eb44=ff eb45=01 eb46=80`, `fault_count=0`, `emergency=0`).
+  - **1.5 s E-core spike** (`max_cpu=44.6 °C`, `~1.20 s` above `42 °C`): `max_pwm=0`.
+  - **8.0 s sustained E-core load** (`max_cpu=46.3 °C`, crossed `42 °C` at `0.21 s`): `pwm1` stayed `0` until `5.29 s` (**`+5.08 s`**), ramped smoothly `8 -> 61`, and decayed cleanly back to `0`.
+  - **Double pulse** (`3.0 s` + `1.8 s` cool gap `33.2 °C` + `3.0 s`, `47.0 °C / 47.6 °C`): `max_pwm=0`.
+  - **High-temp bypass** (6-core load hitting `71.1 °C` immediately after crossing `42 °C` at `0.21 s`): jumped to `pwm1=8` at `0.41 s` (**`0.20 s`** delay), ramped cleanly, and cooled back to `0`.
+  - **Mode switches**: `FULL_SPEED` (`duty_ns=0`, `pwm_value=0`), `MANUAL 0` (`duty_ns=27000`, `pwm_value=511`), back to `AUTO` (`pwm1=0`, `loop_count=2272`, `fault_count=0`, `tx=rx=625`, `timeout=0`, `bad_msg=0`, `dropped=0`).
+
+## 7. Known Debugfs Crash
+
+Reading `/sys/kernel/debug/radxa_svc_glink/tsens_all` (opcode `0x33`) crashes ADSP `charger_process` (`EX:charger_process:0x3:radxa_svc_glink:0xb0:PC=0x6003`, also documented in `ctr54188/radxa-dragon-q8b-fan`), detaching `hwmon` until reboot. Avoid reading `tsens_all`.

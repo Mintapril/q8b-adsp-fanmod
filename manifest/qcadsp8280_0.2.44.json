@@ -10,16 +10,20 @@
     "sha256": "dee099c47bbf3e2b477200d541832cc251b532b8b55517a85de7154bf80cb2b8"
   },
   "outputs": {
-    "curve_only_zero_rpm": {
+    "curve_only_zero_rpm_40k": {
       "flags": [
+        "--period-ns",
+        "40000",
         "--no-debounce"
       ],
       "sha256": "aebc424e0053c45e52694978ff1ce2c1462666b81c2996c27036f1648f6f4308",
       "changed_bytes": 52,
-      "hardware_status": "cold-boot verified on Dragon Q8B (idle pwm1=0, 1s load pwm1=31, smooth ramp-down to 0)"
+      "hardware_status": "cold-boot verified on Dragon Q8B (idle pwm1=0, 1s load pwm1=31, smooth ramp-down to 0; note stock 6-bit 40000ns period leaves 1/64=615.2ns residual pulse that can briefly kick-start some fans)"
     },
-    "curve_plus_debounce_5s": {
+    "curve_plus_debounce_5s_40k": {
       "flags": [
+        "--period-ns",
+        "40000",
         "--debounce-sec",
         "5.0",
         "--bypass-cpu-c",
@@ -29,7 +33,31 @@
       ],
       "sha256": "c4267d820a307a3c898a40aecbd752a4aa3496c855ad2b342f0a59271986db4b",
       "changed_bytes": 245,
-      "hardware_status": "cold-boot verified on Dragon Q8B (all 5 branches: 1.5s spike to 53.7C stayed pwm1=0; 6-core load started at +5.03s -> pwm1=99 -> linear decay; burst hitting 65.8C bypassed in 0.15s; 3s+1.5s-gap+3s double-pulse stayed pwm1=0; already-spinning run responded immediately; fault_count=0)",
+      "hardware_status": "cold-boot verified on Dragon Q8B (all 5 debounce branches passed; stock 6-bit 40000ns period leaves 615.2ns residual pulse)",
+      "reproducible_without_llvm": true
+    },
+    "default_zero_rpm_debounce_5s_27k_9bit": {
+      "flags": [
+        "--period-ns",
+        "27000",
+        "--debounce-sec",
+        "5.0",
+        "--bypass-cpu-c",
+        "65.0",
+        "--bypass-gpu-c",
+        "58.0"
+      ],
+      "sha256": "cde446ba2fad37407181e1dde17c1a8d067cd5aea3ffc54aba1bed21481c7d17",
+      "changed_bytes": 254,
+      "lpg_mode": {
+        "actual_period_ns": 26615,
+        "freq_khz": 37.57,
+        "bits": 9,
+        "max_val": 511,
+        "glitch_ns": 52.0,
+        "glitch_pct": 0.195
+      },
+      "hardware_status": "cold-boot verified on Dragon Q8B without modprobe blacklist (idle pwm1=0, pwm_value=511, eb41=07 eb42=00 eb44=ff eb45=01 eb46=80; 1.5s E-core spike 44.6C stayed pwm1=0; 8s E-core load started at +5.08s; 3s+1.8s+3s double-pulse stayed pwm1=0; 6-core >=65C burst bypassed in 0.20s; FULL_SPEED/MANUAL/AUTO verified; fault_count=0, tx=rx=625, 0 failed units; live A/B confirmed zero idle twitching and smooth whine-free 19% spin)",
       "reproducible_without_llvm": true
     }
   },
@@ -48,6 +76,24 @@
     "current_duty_ns_va": "0x602210b4",
     "quiet_profile_file_off": "0x6426b8",
     "perf_profile_file_off": "0x6426dc",
-    "fanctl_cfg_file_off": "0x642700"
+    "fanctl_cfg_file_off": "0x642700",
+    "period_ns_file_off": "0x642704"
+  },
+  "spmi_ownership_note": {
+    "pmic_arbiter_version": "0x50020000",
+    "gpio_08_ppid": "0x28f",
+    "gpio_08_apid": 433,
+    "gpio_08_owner_ee": 0,
+    "adsp_ee": 3,
+    "adsp_owned_sid2_ppids": [
+      "0x204",
+      "0x288",
+      "0x290",
+      "0x2e8",
+      "0x2e9",
+      "0x2ea",
+      "0x2eb",
+      "0x2ef"
+    ]
   }
 }
